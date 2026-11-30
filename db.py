@@ -7,6 +7,7 @@ stored UTC (timestamptz).
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
@@ -17,12 +18,46 @@ from psycopg_pool import ConnectionPool
 _pool: Optional[ConnectionPool] = None
 
 
-def init_pool(dsn: str) -> None:
-    """Create the module-level connection pool. Safe to call once at startup."""
+POOL_MAX_DEFAULT = 8
+# The fewest connections the app can work with. Marking a package delivered,
+# sending an intake link and sending a final report each hold the ticket's lock
+# on one connection and save through a second one. With a pool of 1 they would
+# wait on themselves for 30 seconds and fail.
+POOL_MAX_FLOOR = 2
+
+
+def pool_max() -> int:
+    """DB_POOL_MAX: the most connections one process may hold (default 8).
+
+    A managed Postgres has a small connection limit shared by every gunicorn
+    worker of every container, so production sets this lower. It is never
+    below 2 (see POOL_MAX_FLOOR): a 1 is read as 2. Anything that is not a
+    whole number of 1 or more falls back to the default.
+    """
+    try:
+        size = int(os.environ.get("DB_POOL_MAX") or POOL_MAX_DEFAULT)
+    except ValueError:
+        return POOL_MAX_DEFAULT
+    if size < 1:
+        return POOL_MAX_DEFAULT
+    return max(size, POOL_MAX_FLOOR)
+
+
+def init_pool(dsn: str, max_size: int | None = None) -> None:
+    """Create the module-level connection pool. Safe to call once at startup.
+
+    ``max_size`` defaults to DB_POOL_MAX; the command line tool asks for 1
+    (it never holds two connections at once).
+
+    ``check`` tests each connection as it is handed out. One the database has
+    closed (a restart, a failover or a resize of the managed database) is
+    replaced there and then, instead of failing the request that got it.
+    """
     global _pool
     if _pool is None:
         _pool = ConnectionPool(
-            dsn, min_size=1, max_size=8, open=True, kwargs={"row_factory": dict_row}
+            dsn, min_size=1, max_size=max_size or pool_max(), open=True,
+            check=ConnectionPool.check_connection, kwargs={"row_factory": dict_row},
         )
 
 

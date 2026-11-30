@@ -146,6 +146,17 @@ case "$CMD" in
 esac
 
 # ---------------------------------------------------------------- start
+# Never beside production. Further down this stops "the regular app" with
+# "docker compose -f docker-compose.yml down", and in a folder that has the
+# production project's name that would also remove production's
+# delivery-checker. So stop here, before the demo password file is rewritten
+# and before the firewall or any container is touched.
+# PROD_PROJECT must stay the same as PROJECT in deploy.sh ("name:" in docker-compose.prod.yml).
+PROD_PROJECT="repair-portal"
+if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROD_PROJECT" 2>/dev/null || true)" ]; then
+    die "The production sites are set up on this server (see: sudo ./deploy.sh status). The demo can't run beside them, so nothing was changed. To run the demo here anyway, take production down first: sudo ./deploy.sh stop"
+fi
+
 PORT="${DEMO_PUBLIC_PORT:-80}"
 [[ "$PORT" =~ ^[0-9]+$ ]] || die "DEMO_PUBLIC_PORT must be a number."
 

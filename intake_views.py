@@ -37,6 +37,8 @@ _hits_lock = threading.Lock()
 
 REFRESHED = ("Something went wrong sending the form. Your answers are still here; "
              "re-attach any photos and press Send again.")
+NOT_SAVED = ("We couldn't save the form just now, so nothing was sent. Your answers are still here: "
+             "wait a minute, re-attach any photos and press Send again.")
 _GONE = ("This link is no longer active",
          "It may have expired or been replaced by a newer one. Just reply to the email we sent you "
          "and we'll send you a fresh link.")
@@ -88,6 +90,13 @@ def _done(row):
     return render_template("intake/done.html", shown=shown, photo_count=answers.get("photo_count") or row.get("file_count") or 0)
 
 
+def _unavailable():
+    """The page for a form that can't be opened or saved right now (the database is not answering)."""
+    return _closed("We can't open the form right now",
+                   "Please try again in a few minutes. If it keeps happening, just reply to the "
+                   "email we sent you and tell us about your rifle there.", 503)
+
+
 def _no_such_link():
     """The dead-link page, or 'slow down' for an address that keeps asking for links that don't exist."""
     if _over_limit("addr:" + (request.remote_addr or "unknown"), LIMIT_ADDR):
@@ -107,9 +116,7 @@ def _resolve(token):
             logger.exception("Intake form lookup failed")
             down = True
     if down:
-        return None, _closed("We can't open the form right now",
-                             "Please try again in a few minutes. If it keeps happening, just reply to the "
-                             "email we sent you and tell us about your rifle there.", 503)
+        return None, _unavailable()
     if row is None:
         return None, _no_such_link()
     if row["status"] in _ANSWERED or intake.is_open(row):
@@ -154,7 +161,14 @@ def customer_submit(token):
         return _form(row, answers, errors, status=422)
 
     here = redirect(url_for("intake.customer_form", token=token), code=303)
-    if not intake.save_submission(row["id"], answers, uploads, token_hash=row["token_hash"]):
+    try:
+        saved = intake.save_submission(row["id"], answers, uploads, token_hash=row["token_hash"])
+    except Exception:
+        # Named by RI-<id> only. An error left to Flask would be logged with
+        # the address, and the address is the customer's private link.
+        logger.exception("RI-%s: could not save the form", row["id"])
+        return _form(row, answers, {}, status=503, notice=NOT_SAVED)
+    if not saved:
         return here  # sent twice, or the link ran out meanwhile: the GET shows which
     logger.info("RI-%s: intake form saved for ticket %s (%s files)", row["id"], row["ticket_id"], len(uploads))
     # One try at Zendesk now. The answers are saved either way, and the sweep or
@@ -212,8 +226,12 @@ def guard_request():
         return _closed(*slow_down, 429)
     # A chunked post declares no length, so its size can't be checked before
     # it is read: refuse it. (No length and not chunked means an empty body.)
+    # The form itself posts as multipart, which is read piece by piece with the
+    # photos kept out of memory. Any other kind of body is read into memory
+    # whole, so it gets the small limit: the typed answers alone are a few KB.
     length = request.content_length
-    if (length is None and request.headers.get("Transfer-Encoding")) or (length or 0) > intake.MAX_POST_BYTES:
+    limit = intake.MAX_POST_BYTES if request.mimetype == "multipart/form-data" else intake.MAX_PLAIN_POST_BYTES
+    if (length is None and request.headers.get("Transfer-Encoding")) or (length or 0) > limit:
         return too_large_page(None)
     row, closed = _resolve(token)
     if closed:

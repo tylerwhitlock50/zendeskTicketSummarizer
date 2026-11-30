@@ -1,11 +1,21 @@
 venv/
+.venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+# Secrets never go into the image: settings reach the container through
+# Docker Compose (env_file) when it starts.
 .env
-.env.example
+.env.*
 .claude/
 .git/
 .gitignore
+.gitattributes
+.github/
 README.md
+# Deploy files: used on the server, not inside the image.
 Dockerfile
-docker-compose.yml
+docker-compose*.yml
+Caddyfile
+deploy.sh
+run_demo.sh

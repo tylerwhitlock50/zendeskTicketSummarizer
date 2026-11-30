@@ -13,7 +13,7 @@
 <div class="notice warn">Database not configured. Set <code>DATABASE_URL</code> and run migrations.</div>
 {% else %}
 {% if admin_open %}
-<div class="notice warn">Settings are open to anyone on the network. Set <code>ADMIN_PASSWORD</code> to require a password.</div>
+<div class="notice warn">Settings are open to {% if login_mode == 'off' %}anyone on the network{% else %}everyone who can log in{% endif %}. Set <code>ADMIN_PASSWORD</code> to require a password.</div>
 {% endif %}
 <p class="tagline">
   Incoming lists Zendesk tickets tagged <code>{{ intake }}</code>. Every post adds <code>{{ base_tag }}</code>
@@ -24,7 +24,7 @@
   <a href="#stages">Stages</a> <a href="#fields">Zendesk fields</a> <a href="#delivery">Delivered email &amp; report</a> <a href="#atf">A&amp;D log</a>
   <a href="#inspection_points">Inspection</a> <a href="#accessorys">Accessories</a>
   <a href="#problems">Problems</a> <a href="#solutions">Solutions</a> <a href="#root_causes">Root causes</a>
-  <a href="#techs">People</a> <a href="#actions">Other updates</a>
+  <a href="#users">Site logins</a> <a href="#techs">People</a> <a href="#actions">Other updates</a>
 </nav>
 
 <h2 id="stages" class="section-head">Stages and customer messages</h2>
@@ -145,6 +145,44 @@
   </form>
 </div>
 {% endfor %}
+
+<h2 id="users" class="section-head">Site logins</h2>
+<p class="tagline">Who can open this site at all. A person logs in with a username and password, then signs in
+  with their name and PIN (below) to post. {{ login_rules }}
+  Leave the password blank to keep it. A new password, or switching a login off, logs that person out on every device.</p>
+{% if login_mode == 'off' %}
+<div class="notice warn">The site login is switched off (<code>LOGIN_REQUIRED=0</code>): anyone who can reach this address
+  gets in without one. These logins are not used until it is switched back on.</div>
+{% endif %}
+<div class="admin-row">
+  <table class="list-table">
+    {% for u in site_users %}
+    <tr class="{% if not u.active %}inactive{% endif %}">
+      <td>
+        <form method="post" action="{{ url_for('admin.save_user') }}" class="list-form">
+          {{ csrf_field() }}<input type="hidden" name="id" value="{{ u.id }}">
+          <span class="login-username">{{ u.username }}</span>
+          <input type="text" name="name" value="{{ u.name }}" placeholder="Full name" maxlength="80">
+          <input type="password" name="password" placeholder="New password" autocomplete="new-password" maxlength="200">
+          <label class="check"><input type="checkbox" name="active" {% if u.active %}checked{% endif %}> Active</label>
+          <button type="submit">Save</button>
+          <span class="login-note">{% if u.locked %}Paused after too many wrong passwords. It clears by itself in a few minutes, or right away with a new password. {% endif
+            %}{% if u.last_login_at %}Last logged in {{ u.last_login_at|localtime }}{% else %}Has not logged in yet{% endif %}</span>
+        </form>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td class="empty">No logins yet.</td></tr>
+    {% endfor %}
+  </table>
+  <form method="post" action="{{ url_for('admin.save_user') }}" class="list-form add">
+    {{ csrf_field() }}<input type="hidden" name="op" value="create">
+    <input type="text" name="username" placeholder="Username" autocapitalize="none" autocomplete="off" spellcheck="false" maxlength="40" required>
+    <input type="text" name="name" placeholder="Full name" maxlength="80">
+    <input type="password" name="password" placeholder="Password" autocomplete="new-password" maxlength="200" required>
+    <button type="submit">Add</button>
+  </form>
+</div>
 
 <h2 id="techs" class="section-head">People who post</h2>
 <p class="tagline">Techs and Shipping sign in with their name and a 4 to 8 digit PIN. Leave PIN blank to keep it.</p>

@@ -1,0 +1,153 @@
+# PRODUCTION: both sites on one server (a DigitalOcean droplet), HTTPS by Caddy,
+# data in a managed Postgres database (DATABASE_URL in .env).
+#
+#   https://TECH_DOMAIN     the staff portal; every page needs a site login
+#   https://REPAIRS_DOMAIN  the customer intake form and nothing else
+#
+# Start and update it with  sudo ./deploy.sh  (it builds .env, runs the
+# migrations, creates the first login and checks the result). On the server
+# use only deploy.sh. By hand, the same stack is:
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# (deploy.sh writes COMPOSE_FILE=docker-compose.prod.yml into .env on the
+# server, so a "docker compose ..." typed there without -f means this file
+# too, and never docker-compose.yml, the closed-network setup on port 5000.)
+#
+# Only Caddy publishes ports. Docker-published ports bypass the ufw firewall,
+# so nothing else may ever get a "ports:" line.
+#
+# Database connections. A 1 GB DigitalOcean managed Postgres allows 22 client
+# connections in all (25 per GB of memory, 3 kept back for DigitalOcean; 47 on
+# 2 GB, 97 on 4 GB). Every process keeps its own pool of up to DB_POOL_MAX:
+#
+#   staff             2 gunicorn workers x 5 = 10
+#   intake            2 gunicorn workers x 3 =  6
+#   delivery-checker  1 process          x 2 =  2
+#                                             ----
+#                                              18   + 2 for deploy.sh and manage.py = 20 of 22
+#
+# The staff pool is one more than the 4 gunicorn threads of a worker: a few
+# steps (mark delivered, send final report, send link) hold two connections at
+# once, and with one to spare they can never all wait on each other.
+#
+# On a bigger database plan, raise them in .env and run ./deploy.sh again:
+#   STAFF_DB_POOL_MAX, INTAKE_DB_POOL_MAX, CHECKER_DB_POOL_MAX
+# and keep  workers x (staff + intake) + checker + 2  under the plan's limit.
+# Never below 2: the app counts a 1 as 2, because one connection is not enough
+# for those steps. Keep the staff pool above GUNICORN_THREADS.
+# (GUNICORN_WORKERS in .env changes the number of workers of both sites.)
+
+name: repair-portal
+
+x-logging: &logging
+  # Cap the logs so they can never fill the server's disk: 5 files of 10 MB per container.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-healthcheck: &healthcheck
+  # /healthz answers "ok" without a login on both sites.
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/healthz', timeout=5)"]
+  interval: 10s
+  timeout: 10s
+  retries: 3
+  start_period: 30s
+
+services:
+  caddy:
+    # The newest Caddy 2.x, fetched again on every deploy.sh run. Caddy only
+    # patches its newest version line, and this is the part that faces the
+    # internet, so it is not held at one line. To hold it (say a new line
+    # breaks something), write that line here, e.g. caddy:2.11, and remember
+    # to raise it later.
+    image: caddy:2
+    ports:
+      - "80:80"          # redirects to https, and Let's Encrypt's check
+      - "443:443"
+      - "443:443/udp"    # HTTP/3
+    environment:
+      TECH_DOMAIN: ${TECH_DOMAIN:-tech.carms.app}
+      REPAIRS_DOMAIN: ${REPAIRS_DOMAIN:-repairs.carms.app}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      # deploy.sh puts the Caddyfile's checksum here, so a changed Caddyfile
+      # (after "git pull") restarts Caddy and an unchanged one leaves it alone.
+      CADDYFILE_SUM: ${CADDYFILE_SUM:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # the certificates: must survive restarts and re-deploys
+      - caddy_config:/config
+    depends_on:
+      - staff
+      - intake
+    restart: unless-stopped
+    logging: *logging
+
+  # The staff portal. Runs the migrations when it starts (entrypoint.sh).
+  staff:
+    build: .
+    image: repair-portal:local   # built here once; intake and delivery-checker reuse it
+    env_file: .env
+    environment:
+      BEHIND_PROXY: "1"          # trust Caddy's X-Forwarded-* headers; HTTPS-only cookies
+      LOGIN_REQUIRED: "1"        # no login, no page, even if the database is down
+      PORTAL_PUBLIC_ONLY: ""     # a stray line in .env can't turn this into the form-only copy
+      RUN_MIGRATIONS: "1"        # this is the one container that runs them
+      DB_POOL_MAX: ${STAFF_DB_POOL_MAX:-5}   # never below 2; one more than the gunicorn threads
+    restart: unless-stopped
+    healthcheck: *healthcheck
+    logging: *logging
+
+  # The internet-facing copy for customers: the intake form and nothing else.
+  # Every staff page answers 404 here (and Caddy does not forward them at all).
+  intake:
+    image: repair-portal:local
+    pull_policy: never           # the image is built by "staff", never pulled from a registry
+    env_file: .env
+    environment:
+      PORTAL_PUBLIC_ONLY: "1"
+      BEHIND_PROXY: "1"
+      LOGIN_REQUIRED: "1"        # a second lock behind PORTAL_PUBLIC_ONLY
+      RUN_MIGRATIONS: "0"        # the staff container runs them
+      DB_POOL_MAX: ${INTAKE_DB_POOL_MAX:-3}   # never below 2
+      # Keys this copy never uses are kept out of the internet-facing container.
+      # (ADMIN_PASSWORD is NOT blanked: blank would mean "Settings are open".)
+      OPENAI_API_KEY: ""
+      EASYPOST_API_KEY: ""
+      SHIPPO_API_KEY: ""
+    depends_on:
+      staff:
+        condition: service_healthy   # so the migrations have finished
+    restart: unless-stopped
+    healthcheck: *healthcheck
+    logging: *logging
+
+  # Checks return-shipment tracking every 30 minutes and retries customer
+  # intake links and answers that Zendesk did not take (see delivery.py).
+  delivery-checker:
+    image: repair-portal:local
+    pull_policy: never
+    entrypoint: ["python", "delivery.py", "--loop", "1800"]
+    env_file: .env
+    environment:
+      PORTAL_PUBLIC_ONLY: ""
+      DB_POOL_MAX: ${CHECKER_DB_POOL_MAX:-2}   # never below 2
+    depends_on:
+      staff:
+        condition: service_healthy
+    restart: unless-stopped
+    # Not a test of the work, only "the process has stayed up for 10 seconds".
+    # Without a health check, "docker compose up --wait" (deploy.sh) calls a
+    # checker ready the moment it starts, even one that stops again a second
+    # later and is restarted for ever. With it, that start is reported.
+    healthcheck:
+      test: ["CMD", "python", "-c", "pass"]
+      interval: 10s
+      timeout: 10s
+      retries: 3
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:

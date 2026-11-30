@@ -92,6 +92,33 @@
 }
 .link-btn:hover { color: var(--canvas); }
 
+/* Site login (username + password): who is on the site at all. Set apart from
+   the tech name + PIN beside it, which says who is posting, and quieter.
+   .nav-who holds the two together at the right, so on a narrower screen they
+   drop to a second row as one piece. It is only there when someone is logged in. */
+.nav-who { margin-left: auto; display: flex; align-items: stretch; gap: 28px; }
+@media (min-width: 641px) {
+  /* once it has dropped to a second row, the rows are the same comfortable height */
+  .portal-nav:has(.nav-who) { row-gap: 0; }
+  .portal-nav:has(.nav-who) .brand, .portal-nav:has(.nav-who) .nav-links,
+  .portal-nav:has(.nav-who) .nav-who { min-height: 48px; }
+}
+.nav-user {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-left: 28px;
+  border-left: 1px solid #2A2C28;
+  font-family: var(--font-label);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #6E6A61;
+}
+.nav-user-name { color: #9A968C; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-user .link-btn { font-size: 13px; }
+
 .portal-main { max-width: 880px; margin: 32px auto 72px; padding: 0 20px; }
 .portal-main.wide { max-width: 1320px; }
 
@@ -769,6 +796,9 @@ button:disabled, .primary-btn:disabled, .action-btn:disabled, .small-btn:disable
 .list-form label.check { font-size: 15px; color: var(--muted-2); display: flex; gap: 6px; align-items: center; }
 .list-form.add { margin-top: 6px; padding-top: 12px; }
 .list-form button, .admin-row button { height: 44px; }
+/* site logins: the username can't be edited, so it is plain text beside the fields */
+.login-username { flex: 0 0 auto; min-width: 12ch; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.login-note { flex: 1 1 100%; font-size: 13px; color: var(--faint); }
 
 /* ---------- phone ---------- */
 @media (max-width: 640px) {
@@ -788,6 +818,19 @@ button:disabled, .primary-btn:disabled, .action-btn:disabled, .small-btn:disable
     scrollbar-width: none;
   }
   .nav-links a { min-height: 44px; font-size: 13px; white-space: nowrap; }
+  /* phone: the tech stays beside the brand; the login gets its own last row */
+  .nav-who { display: contents; }
+  .nav-user {
+    order: 4;
+    width: calc(100% + 32px);
+    margin: 0 -16px;
+    padding: 0 16px;
+    min-height: 40px;
+    justify-content: flex-end;
+    border-left: none;
+    border-top: 1px solid #2A2C28;
+    font-size: 12px;
+  }
   .portal-main { margin-top: 20px; padding: 0 14px; }
   .portal-main h1 { font-size: 32px; }
   .ticket-head h1 { font-size: 28px; }

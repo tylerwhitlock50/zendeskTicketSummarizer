@@ -1,2 +1,10 @@
+# Files that run on the Linux server or inside the container must keep LF line
+# endings, even when the repo is checked out on Windows (a CRLF shell script or
+# Caddyfile does not start).
 entrypoint.sh text eol=lf
 *.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+Caddyfile text eol=lf
+*.yml text eol=lf
+.env.example text eol=lf

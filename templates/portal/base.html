@@ -27,6 +27,11 @@
       <a href="{{ url_for('admin.settings') }}" class="{{ 'active' if ep.startswith('admin.') }}">Settings</a>
       <a href="{{ url_for('index') }}" class="nav-aside">Ticket print</a>
     </span>
+    {# The site login (username + password), when one is needed, sits beside the
+       tech name + PIN and is kept apart from it. With logins off (site_user is
+       None) nothing is added and the nav is exactly as it was. #}
+    {% set user = site_user() %}
+    {% if user %}<span class="nav-who">{% endif %}
     <span class="nav-tech">
       {% if tech %}
         <span class="tech-badge" data-initial="{{ (tech.name or '?')[:1]|upper }}">{{ tech.name }}</span>
@@ -37,6 +42,15 @@
         <a href="{{ url_for('portal.tech_signin', next=request.path) }}" class="tech-signin">Sign in</a>
       {% endif %}
     </span>
+    {% if user %}
+    <span class="nav-user" title="Logged in to the site as {{ user.username }}">
+      <span class="nav-user-name">{{ user.name or user.username }}</span>
+      <form method="post" action="{{ url_for('site.logout') }}" class="inline-form">
+        {{ csrf_field() }}<button type="submit" class="link-btn">Log out</button>
+      </form>
+    </span>
+    </span>
+    {% endif %}
   </nav>
   <main class="portal-main {% block main_class %}{% endblock %}">
     {% with messages = get_flashed_messages(with_categories=true) %}

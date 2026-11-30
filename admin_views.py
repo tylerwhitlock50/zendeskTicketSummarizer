@@ -1,4 +1,4 @@
-"""Settings: stage messages, problem/solution lists, techs, and extra quick actions.
+"""Settings: stage messages, problem/solution lists, site logins, techs, and extra quick actions.
 
 Protected by ADMIN_PASSWORD when it is set (see auth.py).
 """
@@ -13,6 +13,7 @@ import db
 import repair_db
 import repair_settings
 import tracking
+import users
 import portal_views
 from portal_views import intake_tag, portal_tag, stage_field_id
 from zendesk_client import ZendeskError
@@ -44,9 +45,7 @@ def _int(raw, default=0):
 
 @admin_bp.route("/login", methods=["GET", "POST"])
 def login():
-    next_url = request.values.get("next") or url_for("admin.settings")
-    if not next_url.startswith("/") or next_url.startswith("//"):
-        next_url = url_for("admin.settings")
+    next_url = auth.safe_next(request.values.get("next"), url_for("admin.settings"))  # only local redirects
     if request.method == "POST":
         client = request.remote_addr or "?"
         if auth.try_admin_login(request.form.get("password") or "", client):
@@ -85,6 +84,9 @@ def settings():
             for kind, title in LIST_TITLES
         ],
         techs=repair_db.list_techs(include_inactive=True),
+        site_users=users.list_users(),
+        login_mode=auth.login_mode(),
+        login_rules=f"{users.USERNAME_RULE} {users.PASSWORD_RULE}",
         settings=current,
         field_roles=repair_settings.FIELD_ROLES,
         zd_fields=zd_fields,
@@ -171,6 +173,56 @@ def save_tech():
     except UniqueViolation:
         flash(f"There is already someone named {name}.", "error")
     return _done("techs")
+
+
+@admin_bp.route("/user", methods=["POST"])
+@auth.admin_required
+def save_user():
+    """Site logins: add one, or change its name, switch it off or on, or set a new password.
+
+    The same rules as ``python manage.py create-user`` (users.py). The username
+    itself is never changed here.
+    """
+    form = request.form
+    name = users.clean_name(form.get("name"))
+    password = form.get("password") or ""
+    if form.get("op") == "create":
+        username = users.clean_username(form.get("username"))
+        problem = users.username_problem(username) or users.password_problem(password, username)
+        if problem:
+            flash(problem, "error")
+            return _done("users")
+        try:
+            users.create_user(username, name, password)
+        except UniqueViolation:
+            flash(f"There is already a login named {username}.", "error")
+            return _done("users")
+        flash(f"Added the login {username}.", "success")
+        return _done("users")
+
+    user = users.get_user_by_id(_int(form.get("id")))
+    if user is None:
+        flash("That login no longer exists.", "error")
+        return _done("users")
+    active = form.get("active") == "on"
+    if password:
+        problem = users.password_problem(password, user["username"])
+        if problem:
+            flash(problem, "error")
+            return _done("users")
+    switching_off = user["active"] and not active
+    if switching_off and auth.login_required() and users.count_active() <= 1:
+        flash("That is the only login switched on. Add another one first, or nobody could get in.", "error")
+        return _done("users")
+    users.update_user(user["id"], name, active, password or None)
+    if password:
+        note = " with a new password. Devices logged in with the old one are logged out"
+    elif switching_off:
+        note = ". It is switched off and logged out everywhere"
+    else:
+        note = ""
+    flash(f"Saved {user['username']}{note}.", "success")
+    return _done("users")
 
 
 @admin_bp.route("/action", methods=["POST"])

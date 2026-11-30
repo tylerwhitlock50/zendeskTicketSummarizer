@@ -39,6 +39,9 @@ LINK_DAYS = 30
 MAX_PHOTOS = 6
 MAX_PHOTO_BYTES = 20 * 1024 * 1024
 MAX_POST_BYTES = 110 * 1024 * 1024  # under the app-wide 120 MB cap
+# A post that is not multipart carries no photos, only the typed answers (about
+# 100 KB at the very most). It is read into memory whole, so it gets a small limit.
+MAX_PLAIN_POST_BYTES = 1024 * 1024
 MAX_PIXELS = 60_000_000  # HEIC photos are decoded here; refuse absurd sizes
 MAX_ATTEMPTS = 8
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # secrets.token_urlsafe(32)

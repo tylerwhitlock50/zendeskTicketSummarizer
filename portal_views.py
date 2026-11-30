@@ -173,9 +173,7 @@ def scan_go():
 def tech_signin():
     if not db.available():
         return render_template("portal/tech.html", techs=None, next_url=None), 503
-    next_url = request.values.get("next") or url_for("portal.queue")
-    if not next_url.startswith("/") or next_url.startswith("//"):
-        next_url = url_for("portal.queue")  # only local redirects
+    next_url = auth.safe_next(request.values.get("next"), url_for("portal.queue"))  # only local redirects
 
     if request.method == "POST":
         try:
