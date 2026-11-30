@@ -1225,6 +1225,51 @@ def test_settings_will_not_switch_off_the_last_login(logged_in, client, zd):
     assert _to_login(client.get("/queue"), "/queue")  # pat switched their own login off
 
 
+def _waiting_for_a_row_lock(fragment):
+    """How many database sessions running a statement with this text are waiting for a lock right now."""
+    return _sql("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock' AND query LIKE %s", ("%" + fragment + "%",))[0][0]
+
+
+@needs_db
+def test_two_saves_at_once_cannot_switch_off_the_last_two_logins(user):
+    """Pat and Sam are the only logins on, and two saves at once switch off one each. The second
+    must wait for the first, count again and refuse, so one login stays on. No timing guess: the
+    first save is held open in its transaction while the second is watched waiting for it."""
+    sam = users.create_user("sam", "Sam", PASSWORD)
+    result = []
+    with psycopg.connect(TEST_DSN) as first:  # the first save: pat switched off, not committed yet
+        first.execute("UPDATE repair.app_user SET active = false WHERE id = %s", (user["id"],))
+        second = threading.Thread(target=lambda: result.append(users.update_user(sam, "Sam", False, keep_one_on=True)))
+        second.start()
+        try:
+            deadline = time.time() + 30
+            while not _waiting_for_a_row_lock("WHERE active ORDER BY id FOR UPDATE"):
+                assert second.is_alive() and time.time() < deadline, "the second save did not wait for the first"
+                time.sleep(0.02)
+            assert result == []  # still waiting: it has neither counted nor saved
+        finally:
+            first.commit()
+            second.join(30)
+    assert not second.is_alive() and result == [False]
+    assert users.get_user("sam")["active"] is True and users.get_user("pat")["active"] is False
+    assert users.count_active() == 1
+    # Without the rule (no login required), the same save goes through.
+    assert users.update_user(sam, "Sam", False) is True and users.count_active() == 0
+
+
+@needs_db
+def test_keep_one_on_only_stops_the_last_login_that_is_on(user):
+    sam = users.create_user("sam", "Sam", PASSWORD)
+    assert users.update_user(sam, "Sam Lee", False, keep_one_on=True) is True  # pat is still on
+    assert users.get_user("sam")["name"] == "Sam Lee" and users.get_user("sam")["active"] is False
+    assert users.update_user(user["id"], "Pat", False, "a brand new password", keep_one_on=True) is False
+    assert users.get_user("pat")["name"] == "Pat Smith" and users.check_login("pat", PASSWORD)[1] == "ok"
+    assert users.update_user(sam, "Sam", False, keep_one_on=True) is True  # already off: saving it off again is fine
+    assert users.update_user(user["id"], "Pat", True, "a brand new password", keep_one_on=True) is True
+    assert users.check_login("pat", "a brand new password")[1] == "ok"
+
+
 @needs_db
 def test_settings_logins_still_need_the_settings_password(logged_in, client, zd, monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD", "s3cret")

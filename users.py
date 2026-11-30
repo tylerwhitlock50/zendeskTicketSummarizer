@@ -143,26 +143,43 @@ def _epoch_step(active: bool) -> int:
     return 0 if active else 1
 
 
-def update_user(user_id: int, name: str, active: bool, new_password: str | None = None) -> None:
+def update_user(
+    user_id: int, name: str, active: bool, new_password: str | None = None, *, keep_one_on: bool = False
+) -> bool:
     """Save a login's name and active flag, and a new password when one is given.
 
     A new password also clears a lockout. Either a new password or switching
     the login off signs the person out everywhere, for good: sessions are
     re-checked against this row on every request (see auth.current_user), and
     saving the login as switched off moves session_epoch on (see _EPOCH).
+
+    With keep_one_on (Settings, while a login is required) it will not switch
+    off the last login that is on: it saves nothing and returns False. The
+    check and the save are one transaction, and the rows of the logins that
+    are on are locked before they are counted. So two saves at once (two app
+    workers, two tabs) can't each see "two on" and switch one off each: the
+    second waits until the first is saved, then counts again.
     """
-    with _conn() as conn:
-        if new_password:
+    hashed = generate_password_hash(new_password) if new_password else None  # slow: before any row is locked
+    with _conn() as conn, conn.transaction():
+        if keep_one_on and not active:
+            on = [row["id"] for row in conn.execute(
+                "SELECT id FROM repair.app_user WHERE active ORDER BY id FOR UPDATE"  # same order every time: no deadlock
+            ).fetchall()]
+            if user_id in on and len(on) <= 1:
+                return False
+        if hashed:
             conn.execute(
                 f"UPDATE repair.app_user SET name = %s, active = %s, {_EPOCH}, password_hash = %s, "
                 "failed_logins = 0, locked_until = NULL WHERE id = %s",
-                (clean_name(name), active, _epoch_step(active), generate_password_hash(new_password), user_id),
+                (clean_name(name), active, _epoch_step(active), hashed, user_id),
             )
         else:
             conn.execute(
                 f"UPDATE repair.app_user SET name = %s, active = %s, {_EPOCH} WHERE id = %s",
                 (clean_name(name), active, _epoch_step(active), user_id),
             )
+    return True
 
 
 def set_password(user_id: int, password: str) -> None:

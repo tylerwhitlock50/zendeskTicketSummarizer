@@ -211,10 +211,11 @@ def save_user():
             flash(problem, "error")
             return _done("users")
     switching_off = user["active"] and not active
-    if switching_off and auth.login_required() and users.count_active() <= 1:
+    # update_user checks "not the last login that is on" in the same transaction
+    # as the save, so two saves at once can't switch off the last two.
+    if not users.update_user(user["id"], name, active, password or None, keep_one_on=auth.login_required()):
         flash("That is the only login switched on. Add another one first, or nobody could get in.", "error")
         return _done("users")
-    users.update_user(user["id"], name, active, password or None)
     if password:
         note = " with a new password. Devices logged in with the old one are logged out"
     elif switching_off:
