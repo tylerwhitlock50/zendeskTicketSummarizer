@@ -1,0 +1,130 @@
+# Caddy sits in front of both sites (docker-compose.prod.yml) and gets their
+# HTTPS certificates from Let's Encrypt by itself. The names come from .env:
+#
+#   {$TECH_DOMAIN}      the staff portal            -> staff:5000
+#   {$REPAIRS_DOMAIN}   the customer intake form    -> intake:5000
+#   {$ACME_EMAIL}       optional: the contact address of the certificate account
+#
+# Rules this file must keep:
+# - No access log, on either site. A customer's intake link carries its private
+#   key in the address (/repair/intake/<key>), and it must never reach a log.
+# - No "trusted_proxies" and no hand-set X-Forwarded-* headers. Caddy then
+#   throws away whatever X-Forwarded-For / -Proto / -Host a visitor sends and
+#   writes its own, and the app trusts exactly that one hop (BEHIND_PROXY=1).
+# - No Content-Security-Policy here: the pages use inline scripts, Google
+#   Fonts and a chart library from a CDN, so a policy has to be written with
+#   the templates, not bolted on in front. (File downloads set their own.)
+#
+# Global options: they apply to both sites.
+{
+	# Optional: the contact address of the certificate account. Quoted so that
+	# an empty ACME_EMAIL is fine: Let's Encrypt works without an address. It
+	# no longer emails a warning before a certificate runs out either way, so
+	# to notice a certificate problem use an outside uptime check.
+	email "{$ACME_EMAIL}"
+
+	# A second lock on the "no link key in a log" rule. With the error pages
+	# below, Caddy writes proxy errors only at debug level, but those lines
+	# (and anything else that prints a request) include the address that was
+	# asked for. So blank out the key of an intake link in every log line, and
+	# drop the two headers that can carry the same address: Referer on the
+	# way in, and Location on the way out (after the form is sent, the app
+	# answers with a redirect back to the link, and a debug line of the proxy
+	# prints the headers of that answer).
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "/repair/intake/[^/?#\s]+" "/repair/intake/[link]"
+				request>headers>Referer delete
+				headers>Location delete
+				resp_headers>Location delete
+			}
+		}
+	}
+}
+
+# Headers for every answer from both sites. ">" replaces a header of the same
+# name sent by the app, so nothing is ever sent twice.
+(security_headers) {
+	header {
+		# Browsers stick to HTTPS for this one name for a year. No
+		# includeSubDomains and no preload: the parent domain has other
+		# subdomains that are not ours to decide for.
+		>Strict-Transport-Security "max-age=31536000"
+		>X-Content-Type-Options "nosniff"
+		>X-Frame-Options "DENY"
+		>X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+}
+
+# Tells search engines to stay out, answered here without asking the app.
+(robots_txt) {
+	handle /robots.txt {
+		respond <<TXT
+			User-agent: *
+			Disallow: /
+
+			TXT 200
+	}
+}
+
+# What a visitor sees while the app restarts, or when an upload is too big.
+(plain_errors) {
+	handle_errors 413 {
+		import security_headers
+		respond "Those files are too big to send together. Go back and attach fewer or smaller ones." 413
+	}
+	handle_errors 502 503 504 {
+		import security_headers
+		respond "The site is restarting. Please try again in a minute." {err.status_code}
+	}
+}
+
+# ---------------------------------------------------------------- staff portal
+{$TECH_DOMAIN} {
+	import security_headers
+	# The app's own choice wins where it sets one (the intake pages send
+	# no-referrer); every other page gets this.
+	header ?Referrer-Policy "same-origin"
+	encode zstd gzip
+	import robots_txt
+	import plain_errors
+
+	handle {
+		# The app takes uploads up to 120 MB (MAX_CONTENT_LENGTH in app.py:
+		# 125,829,120 bytes) and explains anything bigger itself. This is only
+		# a backstop a little above that: 128 MiB = 134,217,728 bytes. (Written
+		# as "128MB" it would mean 128,000,000; "125MB" would fall short.)
+		request_body {
+			max_size 128MiB
+		}
+		reverse_proxy staff:5000
+	}
+}
+
+# ---------------------------------------------------------------- customer intake form
+{$REPAIRS_DOMAIN} {
+	import security_headers
+	# The link's key is in the address: never pass it on to another site.
+	header >Referrer-Policy "no-referrer"
+	encode zstd gzip
+	import robots_txt
+	import plain_errors
+
+	# Only the form, its style sheets and the health check reach the app.
+	@form path /repair/intake/* /static/* /healthz
+	handle @form {
+		request_body {
+			max_size 128MiB
+		}
+		reverse_proxy intake:5000
+	}
+
+	# Everything else stops here. The app (PORTAL_PUBLIC_ONLY=1) would answer
+	# 404 as well; this is the second lock.
+	handle {
+		respond "Not found" 404
+	}
+}

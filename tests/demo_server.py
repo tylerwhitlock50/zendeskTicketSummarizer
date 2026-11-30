@@ -4,8 +4,10 @@ Nothing is sent to Zendesk or any customer. Needs an empty throwaway Postgres
 database in DEMO_DATABASE_URL (it is migrated, and seeded with one person:
 "Demo Tech", PIN 1234).
 
-    $env:DEMO_DATABASE_URL = "postgresql://postgres:portal_dev@localhost:5434/portal_demo"
+    $env:DEMO_DATABASE_URL = "postgresql://postgres:portal_dev@localhost:5433/portal_demo"
     venv\\Scripts\\python tests\\demo_server.py
+
+The port is whatever your local Postgres publishes: 5433 with docker-compose.dev.yml.
 
 Optional settings:
     DEMO_PASSWORD   ask every visitor for this password first (use it on any server
@@ -35,6 +37,9 @@ os.environ["ZENDESK_SUBDOMAIN"] = "example"
 os.environ["ZENDESK_EMAIL"] = "demo@example.com"
 os.environ["ZENDESK_API_TOKEN"] = "demo"
 os.environ["OPENAI_API_KEY"] = "demo-disabled"  # the AI summary is switched off below
+# No site login in the demo: it has its own gate (DEMO_PASSWORD, below), and
+# visitors should get straight to the screens. Set before the app is imported.
+os.environ["LOGIN_REQUIRED"] = "0"
 # Customer intake form: on, so adding 7101-7104 prints a link that opens on this machine.
 os.environ.setdefault("REPAIR_INTAKE_ENABLED", "1")
 os.environ.setdefault("REPAIR_INTAKE_BASE_URL", f"http://127.0.0.1:{os.environ.get('DEMO_PORT', '5055')}")

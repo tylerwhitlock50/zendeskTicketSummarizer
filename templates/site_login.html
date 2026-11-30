@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Log in · Repair portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow+Semi+Condensed:wght@500;600&family=Barlow:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='print.css') }}">
+</head>
+<body class="lookup-page">
+  {# Shown to people who are not logged in: the form and nothing else. No
+     navigation, no counts, nothing read from the database. The last line of
+     help is for an install where no login has been made yet (after an update,
+     every page lands here): it is the same fixed text for everyone. #}
+  <main class="lookup-card">
+    <h1>Repair portal</h1>
+    <p class="tagline">Log in with your username and password.</p>
+
+    {% if error %}
+    <div class="notice warn" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('site.login') }}" class="lookup-form login-form">
+      {{ csrf_field() }}
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <label>Username
+        <input type="text" name="username" value="{{ username }}" autocomplete="username"
+               autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="80" required
+               {% if not username %}autofocus{% endif %}>
+      </label>
+      <label>Password
+        <input type="password" name="password" autocomplete="current-password" required
+               {% if username %}autofocus{% endif %}>
+      </label>
+      <button type="submit">Log in</button>
+    </form>
+
+    <p class="login-help">Stays logged in on this device. Forgot your password? Ask a manager to set a new one in Settings.
+      Nobody has a login yet? See “Site logins” in the README.</p>
+  </main>
+</body>
+</html>
