@@ -635,6 +635,34 @@ in `tests/test_portal.py`, and `tests/test_login.py` switches it on test by
 test for the login, Settings → Site logins, `manage.py` and the proxy
 settings.
 
+## Updating the Python packages
+
+`requirements.txt` pins every package the app runs on to an exact version,
+so the droplet builds the same thing that was tested, whenever it is built.
+It is made from `requirements.in`, the short list of packages the app uses
+directly. Nothing moves to a newer version by itself: that only happens when
+you rebuild `requirements.txt`, on your own computer, with Docker running.
+
+Move everything to the newest versions:
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src python:3.12-slim sh -c "pip install -q --root-user-action=ignore -r requirements.in && pip freeze -r requirements.in > requirements.txt"
+```
+
+Or move one package and leave the rest alone (here `openai`):
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src python:3.12-slim sh -c "pip install -q --root-user-action=ignore -r requirements.txt && pip install -q --root-user-action=ignore -U openai && pip freeze -r requirements.in > requirements.txt"
+```
+
+Then look at what changed (`git diff requirements.txt`), install it
+(`venv\Scripts\pip install -r requirements.txt`), run the tests, and only
+then commit and deploy. A new package goes into `requirements.in` first.
+
+The Python image itself (`python:3.12-slim` in the `Dockerfile`) is not
+pinned to an exact release. The droplet keeps the copy it fetched for its
+first build; `deploy.sh` does not fetch a newer one.
+
 ## History
 
 This app once contained a full RTM workflow tracker (branch `rtm-tracker`
