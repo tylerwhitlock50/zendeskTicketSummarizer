@@ -22,6 +22,7 @@ import files
 import intake
 import repair_db
 import repair_settings
+import ticket_updates
 import tracking
 from zendesk_client import ZendeskClient, ZendeskError
 
@@ -323,28 +324,50 @@ def action_page(ticket_id):
         "gallery_error": None,
         "accept": files.ACCEPT_ATTR,
         "stage_by": {},
+        "conversation": [],
+        "new_comments": [],
+        "new_fields": [],
+        "updates_error": None,
+        "last_read": None,
     }
     if not db.available():
         ctx["db_error"] = "Database not configured. Stage buttons are unavailable."
         return render_template("portal/action.html", **ctx)
 
-    # Photos and files on the ticket (signed-in staff only: they can include customer documents).
-    if tech:
+    rma = repair_db.get_rma(ticket_id)
+    # The ticket's comments: what's new since the shop last read it, the
+    # conversation, and the photos and files (the last two for signed-in staff
+    # only: they can include customer documents).
+    comments = users = None
+    if tech or rma:
         try:
             comments, users = zendesk.get_comments(ticket_id)
             files.remember(ticket_id, comments)
-            ctx["gallery"] = files.gallery(comments, users)
         except ZendeskError as exc:
             ctx["gallery_error"] = f"Couldn't load the ticket's files from Zendesk: {exc}"
+            ctx["updates_error"] = f"Couldn't check Zendesk for new comments: {exc}"
+    if tech and comments is not None:
+        ctx["gallery"] = files.gallery(comments, users)
 
-    rma = repair_db.get_rma(ticket_id)
     snap = _snapshot(ticket)
     if rma and snap is not None and any(
         rma.get(k) != snap.get(k) for k in (*repair_db.SNAPSHOT_COLUMNS, "ticket_fields")
     ):
-        repair_db.update_snapshot(ticket_id, snap)  # CS corrected the ticket: keep the copy current
+        # CS corrected the ticket: keep the copy current (and log what changed).
+        repair_db.update_snapshot(ticket_id, snap, ignore_titles=_portal_field_titles())
         rma = repair_db.get_rma(ticket_id)
     history = repair_db.events_for(ticket_id) if rma else []
+    if comments is not None:
+        rows = ticket_updates.comment_rows(
+            comments, users, rma, ticket_updates.portal_user_id(zendesk), ticket.get("requester_id")
+        )
+        ctx["new_comments"] = [r for r in rows if r["new"]]
+        if tech:
+            ctx["conversation"] = rows
+    if rma:
+        read_upto = rma.get("zd_read_event_id") or 0
+        ctx["new_fields"] = [e for e in reversed(history) if e["kind"] == "zendesk" and e["id"] > read_upto]
+        ctx["last_read"] = next((e for e in history if e["kind"] == "read"), None)
     stage_by = {}
     for e in reversed(history):  # who last posted each stage
         if e["kind"] == "stage":
@@ -382,6 +405,38 @@ def _snapshot(ticket):
         logger.warning("Could not read Zendesk ticket fields; product data not refreshed")
         return None
     return repair_settings.ticket_snapshot(ticket, fields_map, repair_settings.load())
+
+
+def _portal_field_titles():
+    """Titles of the ticket fields the portal sets itself: their changes aren't news."""
+    fid = stage_field_id()
+    if fid is None:
+        return ()
+    try:
+        field = _get_zendesk().get_ticket_fields().get(fid)
+    except ZendeskError:
+        return ()
+    return (field["title"],) if field and field.get("title") else ()
+
+
+@portal_bp.route("/t/<int:ticket_id>/read", methods=["POST"])
+def mark_read(ticket_id):
+    """A tech read what's new on the Zendesk ticket: it stops showing as new."""
+    if not db.available():
+        flash("Database not configured.", "error")
+        return _back(ticket_id)
+    tech = _need_tech()
+    if tech is None:
+        return redirect(url_for("portal.tech_signin", next=url_for("portal.action_page", ticket_id=ticket_id)))
+    comment_ids = ticket_updates.read_ids(request.form.get("comment_ids"), 2**63 - 1)
+    event_ids = ticket_updates.read_ids(request.form.get("event_ids"), 2**31 - 1)
+    if not comment_ids and not event_ids:
+        return _back(ticket_id)
+    if repair_db.mark_zendesk_read(ticket_id, comment_ids, event_ids, tech):
+        flash("Marked as read.", "success")
+    else:
+        flash(f"Ticket #{ticket_id} isn't in the repair queue.", "error")
+    return _back(ticket_id)
 
 
 def _rifle(rma, snap):

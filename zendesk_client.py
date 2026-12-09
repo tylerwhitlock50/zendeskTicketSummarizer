@@ -22,6 +22,7 @@ class ZendeskClient:
         self.session.auth = (f"{email}/token", api_token)
         self._fields_cache = None
         self._fields_cache_at = 0.0
+        self._me = None
 
     def _request(self, method, path_or_url, params=None, json=None, data=None, headers=None, _retried=False):
         url = path_or_url if path_or_url.startswith("http") else self.base_url + path_or_url
@@ -164,6 +165,12 @@ class ZendeskClient:
         requester = users.get(ticket.get("requester_id"))
         organization = orgs.get(ticket.get("organization_id"))
         return ticket, requester, organization
+
+    def get_me(self):
+        """The user the API token belongs to (every portal post is made as them), cached."""
+        if self._me is None:
+            self._me = self._get("/users/me.json").get("user") or {}
+        return self._me
 
     def get_comments(self, ticket_id):
         """Return (comments, users_by_id) for the full conversation, oldest first."""

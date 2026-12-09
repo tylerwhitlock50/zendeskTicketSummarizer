@@ -31,6 +31,15 @@ and sends the emails; this app keeps the shop-side repair record.
    Each stage is ONE Zendesk ticket update: a public comment, the tags
    `repair-portal` + `rp-<stage>`, and optionally an "RMA Stage" field. Zendesk's
    standard "Notify requester and CCs of comment update" trigger emails the customer.
+
+   **New on the Zendesk ticket**: the page reads the ticket from Zendesk every
+   time it opens. A comment that came in after the ticket joined the queue (the
+   customer replying to an email, a CS note) or a ticket field CS changed
+   (serial, model...) shows at the top in its own panel until a signed-in tech
+   presses **Got it, mark as read**; who read it is kept in the history. The
+   portal's own posts never count (comments made through the API as the API
+   user). Without a name and PIN the page shows only how many are new. The whole
+   conversation is under **Zendesk conversation**, for techs without a Zendesk seat.
 4. **Repair record**: every add, stage, quick action and note is saved in
    Postgres (schema `repair`) with who and when, plus the form answers.
 5. **Delivery**: shipped RMAs are tracked (EasyPost or Shippo, via the

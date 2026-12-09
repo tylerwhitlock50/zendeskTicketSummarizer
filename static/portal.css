@@ -876,6 +876,60 @@ button:disabled, .primary-btn:disabled, .action-btn:disabled, .small-btn:disable
   overflow: auto;
   line-height: 1.5;
 }
+/* ---------- what's new on the Zendesk ticket ---------- */
+.conversation { margin-top: 12px; font-size: 15px; }
+.conversation summary {
+  cursor: pointer;
+  font-family: var(--font-label);
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--brand);
+}
+.portal-main .panel.zd-updates { border-left: 4px solid var(--accent); }
+.zd-updates > h2 { background: var(--accent-tint); }
+.zd-comment {
+  background: var(--canvas);
+  border-left: 3px solid var(--line-strong);
+  padding: 8px 12px;
+  margin: 12px 0;
+}
+.zd-comment.who-customer { border-left-color: var(--accent); }
+.zd-comment.internal { border-left-style: dashed; }
+.zd-comment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.zd-comment-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  line-height: 1.5;
+  font-size: 15px;
+}
+.who-tag, .new-tag {
+  font-family: var(--font-label);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  background: var(--track);
+  color: var(--ink-2);
+}
+.new-tag { background: var(--accent); color: var(--accent-ink); }
+.zd-change { margin: 12px 0; padding: 8px 12px; background: var(--canvas); border-left: 3px solid var(--line-strong); }
+.zd-change ul { margin: 4px 0 0; padding-left: 20px; font-size: 15px; line-height: 1.6; }
+.zd-change .was { text-decoration: line-through; color: var(--muted); }
+.zd-read-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 4px 0 16px; }
+
 .complaint-quote {
   margin: 0;
   background: var(--canvas);

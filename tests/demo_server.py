@@ -124,6 +124,12 @@ for _tid, _t in SAMPLE.items():
                          _t["address"], _t["ffl"])
 
 
+def _now_iso():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class DemoZendesk:
     """Answers like Zendesk; logs posts to the console instead of sending them.
 
@@ -165,9 +171,10 @@ class DemoZendesk:
             self.next_id += 1
             attachments.append({"id": self.next_id, "file_name": name, "content_type": ctype, "size": len(data),
                                 "content_url": f"demo://{tok}", "thumbnails": []})
+        self.next_id += 1
         self.comments.setdefault(ticket_id, []).append(
-            {"author_id": author_id or 2, "public": public, "created_at": "2026-11-23T20:00:00Z",
-             "body": body, "html_body": html_body, "attachments": attachments}
+            {"id": self.next_id, "author_id": author_id or 2, "public": public, "created_at": _now_iso(),
+             "body": body, "html_body": html_body, "attachments": attachments, "via": {"channel": "api"}}
         )
         have = self.tags.setdefault(ticket_id, [])
         have.extend(t for t in tags or [] if t not in have)
@@ -189,7 +196,24 @@ class DemoZendesk:
             yield {"id": tid, "subject": subject, "status": "open", "created_at": "2026-11-18T16:00:00Z"}
 
     def get_comments(self, ticket_id):
-        return list(self.comments.get(ticket_id, [])), {2: {"id": 2, "name": "Repair portal"}}
+        name = self.get_ticket(ticket_id)[1]["name"]
+        return list(self.comments.get(ticket_id, [])), {
+            1: {"id": 1, "name": name, "role": "end-user"},
+            2: {"id": 2, "name": "Repair portal", "role": "admin"},
+            3: {"id": 3, "name": "Casey (CS)", "role": "agent"},
+        }
+
+    def get_me(self):
+        return {"id": 2, "name": "Repair portal"}
+
+    def add_reply(self, ticket_id, body, author_id=1, public=True):
+        """Someone writes on the ticket in Zendesk: the customer by email, or CS (3) in the agent screen."""
+        self.next_id += 1
+        self.comments.setdefault(ticket_id, []).append(
+            {"id": self.next_id, "author_id": author_id, "public": public, "created_at": _now_iso(),
+             "body": body, "plain_body": body, "html_body": None, "attachments": [],
+             "via": {"channel": "email" if author_id == 1 else "web"}}
+        )
 
     def get_ticket_fields(self):
         return DEMO_FIELDS
@@ -208,6 +232,27 @@ def _no_ai(*args, **kwargs):
 
 
 app_module.summarize_ticket = _no_ai  # never send demo tickets to OpenAI
+
+
+def _demo_reply(ticket_id):
+    """Pretend someone wrote on the ticket in Zendesk, to try "New on the Zendesk ticket".
+
+    /demo/reply/7101 = the customer replies by email; ?from=cs = an internal note from CS.
+    """
+    from flask import redirect, request, url_for
+
+    if request.args.get("from") == "cs":
+        fake.add_reply(ticket_id, "Customer called: they need it back before Dec 20 for a hunt. "
+                                  "OK to expedite the return shipping.", author_id=3, public=False)
+    else:
+        fake.add_reply(ticket_id, "One more thing: the scope rings also feel loose. Could you check the "
+                                  "torque on those while you have it?\n\nThanks")
+    return redirect(url_for("portal.action_page", ticket_id=ticket_id))
+
+
+app_module.app.add_url_rule("/demo/reply/<int:ticket_id>", "demo_reply", _demo_reply)
+print("Try a customer reply arriving in Zendesk: open /demo/reply/<ticket> (or ?from=cs for a CS note).",
+      flush=True)
 
 if not repair_db.list_techs(include_inactive=True):
     repair_db.create_tech("Demo Tech", "1234")

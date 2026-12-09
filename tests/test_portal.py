@@ -2709,3 +2709,149 @@ def test_resend_while_the_customer_submits_keeps_their_answers(client, zd, tech,
     assert now["token_hash"] == row["token_hash"]
     labels = [e["label"] for e in repair_db.events_for(500)]
     assert "New intake form link sent" not in labels
+
+
+# ---------------------------------------------------------------- what's new on the Zendesk ticket
+
+import ticket_updates  # noqa: E402
+from datetime import timedelta  # noqa: E402
+
+
+def _news(page):
+    """The "New on the Zendesk ticket" panel of a ticket page, or b"" when there is none."""
+    if b'id="zendesk-updates"' not in page:
+        return b""
+    return page.split(b'id="zendesk-updates"', 1)[1].split(b"</section>", 1)[0]
+
+
+def test_portal_posts_are_not_news():
+    rma = {"zd_read_comment_id": None, "added_at": datetime(2026, 12, 1, tzinfo=timezone.utc)}
+    comments = [
+        {"id": 1, "author_id": 1, "created_at": "2026-11-30T10:00:00Z", "via": {"channel": "email"}, "body": "complaint"},
+        {"id": 2, "author_id": 7, "created_at": "2026-12-02T10:00:00Z", "via": {"channel": "api"}, "body": "Received"},
+        {"id": 3, "author_id": 7, "created_at": "2026-12-03T10:00:00Z", "via": {"channel": "web"},
+         "body": "typed in Zendesk by whoever owns the API login"},
+        {"id": 4, "author_id": 1, "created_at": "2026-12-04T10:00:00Z", "via": {"channel": "api"},
+         "body": "the customer's intake answers, posted as them"},
+    ]
+    rows = ticket_updates.comment_rows(comments, {}, rma, 7, 1)
+    assert [r["new"] for r in rows] == [False, False, True, True]  # before the add: CS's conversation
+    assert [r["who"] for r in rows] == ["customer", "portal", "staff", "customer"]
+    # Zendesk wouldn't say who the API user is: every API comment counts as the portal's.
+    assert [r["new"] for r in ticket_updates.comment_rows(comments, {}, rma, None, 1)] == [False, False, True, False]
+    # After a read mark only later comments are new; off the queue nothing is.
+    marked = {**rma, "zd_read_comment_id": 3}
+    assert [r["new"] for r in ticket_updates.comment_rows(comments, {}, marked, 7, 1)] == [False, False, False, True]
+    assert not any(r["new"] for r in ticket_updates.comment_rows(comments, {}, None, 7, 1))
+    # The customer's private form link never shows, even quoted back in a reply.
+    quoted = {"id": 5, "author_id": 1, "via": {"channel": "email"},
+              "plain_body": "Your link https://repairs.example.com/repair/intake/AbC_d-123 didn't open"}
+    row = ticket_updates.comment_rows([quoted], {}, rma, 7, 1)[0]
+    assert row["text"] == "Your link https://repairs.example.com/repair/intake/[link] didn't open"
+
+
+def test_field_changes_by_title():
+    old = [{"title": "Serial number", "value": "A"}, {"title": "Caliber", "value": "6.5"},
+           {"title": "RMA Stage", "value": "x"}]
+    new = [{"title": "Serial number", "value": "B"}, {"title": "Dealer", "value": "D"},
+           {"title": "RMA Stage", "value": "y"}]
+    assert ticket_updates.field_changes(old, new, ("RMA Stage",)) == [
+        {"title": "Serial number", "old": "A", "new": "B"},
+        {"title": "Dealer", "old": None, "new": "D"},
+        {"title": "Caliber", "old": "6.5", "new": None},
+    ]
+    assert ticket_updates.field_changes(None, new) == []  # nothing copied before: nothing to compare
+
+
+def test_read_ids_drop_junk():
+    assert ticket_updates.read_ids("5, 7,abc,-1,0,²,99999999999", 2**31 - 1) == [5, 7]
+    assert ticket_updates.read_ids(None, 10) == []
+
+
+@needs_db
+def test_new_customer_comment_shows_until_marked_read(client, zd, tech):
+    zd.add_comment_from(500, "Before the queue: please call me first.", minutes=-60)
+    _add(client)
+    client.post("/t/500/stage/received", data=RECEIVED)  # the portal's own post is not news
+    page = client.get("/t/500").data
+    assert _news(page) == b"" and b"please call me first" in page  # in the conversation only
+
+    reply = zd.add_comment_from(500, "The scope rings feel loose too.")
+    note = zd.add_comment_from(500, "Customer wants it back by Friday.", author_id=8, public=False, channel="web")
+    news = _news(client.get("/t/500").data)
+    assert b"The scope rings feel loose too." in news and b"Jane Hunter" in news
+    assert b"Customer wants it back by Friday." in news and b"internal note" in news
+    assert b"please call me first" not in news and b"Good news" not in news
+    assert f'value="{reply["id"]},{note["id"]}"'.encode() in news
+
+    resp = client.post("/t/500/read", data={"comment_ids": f"{reply['id']},{note['id']}"})
+    assert resp.status_code == 302
+    page = client.get("/t/500").data
+    assert _news(page) == b"" and b"The scope rings feel loose too." in page  # still in the conversation
+    ev = repair_db.events_for(500)[0]
+    assert ev["kind"] == "read" and ev["label"] == "Read 2 new comments from Zendesk" and ev["tech_name"] == "Kyler"
+    assert repair_db.get_rma(500)["zd_read_comment_id"] == note["id"]
+
+    zd.add_comment_from(500, "Also, please clean it.", minutes=2)
+    news = _news(client.get("/t/500").data)
+    assert b"Also, please clean it." in news and b"scope rings" not in news
+    assert b"since Kyler marked it read" in news
+
+
+@needs_db
+def test_new_comments_without_sign_in_show_a_count_only(client, zd, tech):
+    _add(client)
+    reply = zd.add_comment_from(500, "My home address changed to 12 Elm St.")
+    client.post("/tech/signout")
+    page = client.get("/t/500").data
+    assert b"1 new comment</strong>, 1 from the customer" in _news(page)
+    assert b"12 Elm St" not in page and b"Zendesk conversation" not in page
+    client.post("/t/500/read", data={"comment_ids": str(reply["id"])})
+    assert repair_db.get_rma(500)["zd_read_comment_id"] is None  # reading needs a name and PIN
+
+
+@needs_db
+def test_read_marks_only_move_forward(client, zd, tech):
+    _add(client)
+    first = zd.add_comment_from(500, "one")
+    second = zd.add_comment_from(500, "two")
+    client.post("/t/500/read", data={"comment_ids": str(second["id"])})
+    client.post("/t/500/read", data={"comment_ids": str(first["id"])})  # a page left open on another device
+    assert repair_db.get_rma(500)["zd_read_comment_id"] == second["id"]
+    assert _news(client.get("/t/500").data) == b""
+    client.post("/t/500/read", data={"comment_ids": "abc,99999999999999999999"})
+    assert repair_db.get_rma(500)["zd_read_comment_id"] == second["id"]
+    assert [e["kind"] for e in repair_db.events_for(500)].count("read") == 2
+
+
+@needs_db
+def test_field_changed_in_zendesk_shows_once_until_read(client, zd, tech, monkeypatch):
+    zd.fields[310] = {"id": 310, "title": "RMA Stage", "active": True}
+    monkeypatch.setenv("ZENDESK_STAGE_FIELD_ID", "310")
+    zd.custom_fields = ZD_RIFLE + [{"id": 310, "value": "queued"}]
+    _add(client)
+    assert _news(client.get("/t/500").data) == b""
+
+    zd.custom_fields = [{"id": 301, "value": "CA-99999"}, *ZD_RIFLE[1:], {"id": 310, "value": "received"}]
+    news = _news(client.get("/t/500").data)
+    assert b"Ticket fields changed in Zendesk" in news and b"CA-12345" in news and b"CA-99999" in news
+    assert b"RMA Stage" not in news  # the portal sets that one itself
+    client.get("/t/500")
+    changes = [e for e in repair_db.events_for(500) if e["kind"] == "zendesk"]
+    assert len(changes) == 1  # logged once, however often the page opens
+    assert changes[0]["detail"]["changes"] == [{"title": "Serial number", "old": "CA-12345", "new": "CA-99999"}]
+    assert changes[0]["label"] == "Changed in Zendesk: Serial number"
+
+    # Only the portal's own field moves: the copy follows, nothing new is logged.
+    zd.custom_fields = [{"id": 301, "value": "CA-99999"}, *ZD_RIFLE[1:], {"id": 310, "value": "inspected"}]
+    client.get("/t/500")
+    assert [e["kind"] for e in repair_db.events_for(500)].count("zendesk") == 1
+
+    client.post("/t/500/read", data={"event_ids": str(changes[0]["id"])})
+    assert _news(client.get("/t/500").data) == b""
+    assert repair_db.events_for(500)[0]["label"] == "Read 1 field change from Zendesk"
+    assert repair_db.get_rma(500)["zd_serial"] == "CA-99999"
+    # Reading isn't work: the weekly report's per-person counts leave it out.
+    today = datetime.now(timezone.utc).date()
+    techs = repair_db.report(today - timedelta(days=1), today + timedelta(days=1))["techs"]
+    assert "read" not in techs.get("Kyler", {}) and "(unknown)" not in techs

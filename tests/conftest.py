@@ -17,6 +17,7 @@ the rest from here (``from conftest import flask_app, needs_db``).
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -70,6 +71,7 @@ class FakeZendesk:
         self.delay = 0.0
         self.uploaded = {}
         self.comments = {}
+        self.next_comment_id = 1000  # Zendesk comment ids only grow
         self.custom_fields = []  # [{"id", "value"}] on every ticket
         self.tags = []
         self.created_at = "2026-11-01T10:00:00Z"
@@ -104,7 +106,27 @@ class FakeZendesk:
         return token
 
     def get_comments(self, ticket_id):
-        return list(self.comments.get(ticket_id, [])), {7: {"id": 7, "name": "Kyler"}}
+        return list(self.comments.get(ticket_id, [])), {
+            1: {"id": 1, "name": "Jane Hunter", "role": "end-user"},
+            7: {"id": 7, "name": "Kyler", "role": "admin"},
+            8: {"id": 8, "name": "Casey", "role": "agent"},
+        }
+
+    def get_me(self):
+        return {"id": 7, "name": "Kyler"}  # the API user: post_update's comments are its own
+
+    def _comment_id(self):
+        self.next_comment_id += 1
+        return self.next_comment_id
+
+    def add_comment_from(self, ticket_id, body, author_id=1, public=True, channel="email", minutes=1):
+        """A comment someone made in Zendesk (default: the customer replying by email), dated just now."""
+        at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        comment = {"id": self._comment_id(), "author_id": author_id, "public": public,
+                   "created_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "body": body, "plain_body": body,
+                   "html_body": None, "attachments": [], "via": {"channel": channel}}
+        self.comments.setdefault(ticket_id, []).append(comment)
+        return comment
 
     def download(self, content_url, max_bytes=None):
         for name, data, ctype in self.uploaded.values():
@@ -127,8 +149,9 @@ class FakeZendesk:
                                 "content_type": ctype, "size": len(data),
                                 "content_url": f"https://example.zendesk.com/attachments/{name}", "thumbnails": []})
         self.comments.setdefault(ticket_id, []).append(
-            {"author_id": author_id or 7, "public": public, "created_at": "2026-11-23T20:00:00Z",
-             "body": body, "html_body": html_body, "attachments": attachments}
+            {"id": self._comment_id(), "author_id": author_id or 7, "public": public,
+             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "body": body, "html_body": html_body, "attachments": attachments, "via": {"channel": "api"}}
         )
         self.tags.extend(t for t in tags or [] if t not in self.tags)
         self.updates.append(
