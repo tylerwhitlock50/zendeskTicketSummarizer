@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import atf_log
+import ticket_updates
 from db import _conn
 
 STAGE_KEYS = ("received", "inspected", "repaired", "tested", "shipped")
@@ -306,10 +307,67 @@ def _write_snapshot(conn: psycopg.Connection, ticket_id: int, snap: dict[str, An
     )
 
 
-def update_snapshot(ticket_id: int, snap: dict[str, Any]) -> None:
-    """Refresh the copy of the ticket's Zendesk fields (serial, model, tracking...)."""
+def update_snapshot(ticket_id: int, snap: dict[str, Any],
+                    ignore_titles: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Refresh the copy of the ticket's Zendesk fields (serial, model, tracking...).
+
+    Fields that changed in Zendesk since the last copy are logged once, as a
+    'zendesk' event, so the ticket page shows them as new until a tech marks
+    them read. ``ignore_titles`` are fields the portal sets itself. Returns
+    the changes.
+    """
     with _conn() as conn:
-        _write_snapshot(conn, ticket_id, snap)
+        with conn.transaction():
+            # Locked: two pages opening at once log the change once.
+            row = conn.execute(
+                "SELECT ticket_fields FROM repair.rma WHERE ticket_id = %s FOR UPDATE", (ticket_id,)
+            ).fetchone()
+            if row is None:
+                return []
+            changes = ticket_updates.field_changes(row["ticket_fields"], snap.get("ticket_fields"), ignore_titles)
+            _write_snapshot(conn, ticket_id, snap)
+            if changes:
+                names = ", ".join(c["title"] for c in changes[:3])
+                if len(changes) > 3:
+                    names += f" and {len(changes) - 3} more"
+                conn.execute(
+                    "INSERT INTO repair.event (ticket_id, kind, label, detail) VALUES (%s, 'zendesk', %s, %s)",
+                    (ticket_id, f"Changed in Zendesk: {names}"[:200], Jsonb({"changes": changes})),
+                )
+    return changes
+
+
+def mark_zendesk_read(ticket_id: int, comment_ids: list[int], event_ids: list[int],
+                      tech: dict[str, Any]) -> bool:
+    """A tech read the new Zendesk comments and field changes shown on the ticket page.
+
+    The read marks only move forward: a page left open and sent late can't
+    turn something already read back into new. False if the ticket isn't in
+    the queue.
+    """
+    parts = []
+    if comment_ids:
+        parts.append(f"{len(comment_ids)} new comment{'s' if len(comment_ids) != 1 else ''}")
+    if event_ids:
+        parts.append(f"{len(event_ids)} field change{'s' if len(event_ids) != 1 else ''}")
+    label = "Read " + " and ".join(parts) + " from Zendesk"
+    with _conn() as conn:
+        with conn.transaction():
+            row = conn.execute(
+                "UPDATE repair.rma SET zd_read_comment_id = GREATEST(zd_read_comment_id, %s::bigint), "
+                "zd_read_event_id = GREATEST(zd_read_event_id, %s::integer) WHERE ticket_id = %s "
+                "RETURNING ticket_id",
+                (max(comment_ids, default=None), max(event_ids, default=None), ticket_id),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute(
+                "INSERT INTO repair.event (ticket_id, kind, label, tech_id, tech_name, detail) "
+                "VALUES (%s, 'read', %s, %s, %s, %s)",
+                (ticket_id, label, tech["id"], tech["name"],
+                 Jsonb({"comment_ids": comment_ids, "event_ids": event_ids})),
+            )
+    return True
 
 
 def normalize_code(raw: str | None) -> str:
@@ -646,7 +704,7 @@ def record_event(
 def events_for(ticket_id: int, limit: int = 50) -> list[dict[str, Any]]:
     with _conn() as conn:
         return conn.execute(
-            "SELECT kind, stage, label, tech_name, detail, customer_message, created_at "
+            "SELECT id, kind, stage, label, tech_name, detail, customer_message, created_at "
             "FROM repair.event WHERE ticket_id = %s ORDER BY created_at DESC, id DESC LIMIT %s",
             (ticket_id, limit),
         ).fetchall()
@@ -798,7 +856,8 @@ def report(start, end) -> dict[str, Any]:
         by_tech = conn.execute(
             "SELECT COALESCE(tech_name, '(unknown)') AS tech, COALESCE(stage, kind) AS stage, "
             "count(*) AS n FROM repair.event "
-            f"WHERE {_local_date('created_at')} BETWEEN %s AND %s "
+            # Not work: a field change noticed in Zendesk, or a tech reading the ticket's news.
+            f"WHERE kind NOT IN ('zendesk', 'read') AND {_local_date('created_at')} BETWEEN %s AND %s "
             "GROUP BY 1, 2 ORDER BY 1, 2",
             rng,
         ).fetchall()

@@ -32,6 +32,19 @@
   <label><input type="radio" name="{{ name }}" value="no" {% if value == 'no' %}checked{% endif %}> {{ no }}</label>
 </span>
 {% endmacro %}
+{% macro zd_comment(c) %}
+<article class="zd-comment who-{{ c.who }}{% if not c.public %} internal{% endif %}{% if c.new %} is-new{% endif %}">
+  <p class="zd-comment-head">
+    <strong>{{ c.author }}</strong>
+    <span class="who-tag">{{ {'customer': 'Customer', 'staff': 'CS', 'portal': 'Portal'}[c.who] }}</span>
+    {% if not c.public %}<span class="who-tag internal-tag">internal note</span>{% endif %}
+    {% if c.new %}<span class="new-tag">new</span>{% endif %}
+    <span class="subtle">{{ c.created_at|localtime if c.created_at else '' }}</span>
+  </p>
+  {% if c.text %}<p class="zd-comment-body">{{ c.text }}</p>{% endif %}
+  {% if c.files %}<p class="subtle">{{ c.files }} file{{ 's' if c.files != 1 }} attached{% if tech %}: see Photos and files{% endif %}.</p>{% endif %}
+</article>
+{% endmacro %}
 {% block title %}Ticket #{{ ticket.id }}{% endblock %}
 {% block content %}
 {% set closed = ticket.status == 'closed' %}
@@ -90,7 +103,49 @@
     <p>{{ complaint }}</p>
   </details>
   {% endif %}
+  {% if conversation %}
+  <details class="conversation">
+    <summary>Zendesk conversation ({{ conversation|length }} comment{{ 's' if conversation|length != 1 }})</summary>
+    {% for c in conversation|reverse %}{{ zd_comment(c) }}{% endfor %}
+  </details>
+  {% endif %}
 </header>
+
+{% if updates_error and rma %}<div class="notice warn">{{ updates_error }}</div>{% endif %}
+{% if new_comments or new_fields %}
+<section class="panel zd-updates" id="zendesk-updates">
+  <h2>New on the Zendesk ticket
+    <span class="subtle">{% if last_read %}since {{ last_read.tech_name or 'someone' }} marked it read {{ last_read.created_at|localtime }}{% else %}since it joined the repair queue{% endif %}</span></h2>
+  {% if new_comments %}
+    {% if tech %}
+      {% for c in new_comments %}{{ zd_comment(c) }}{% endfor %}
+    {% else %}
+      {% set customer = new_comments|selectattr('who', 'equalto', 'customer')|list %}
+      <p><strong>{{ new_comments|length }} new comment{{ 's' if new_comments|length != 1 }}</strong>{% if customer %}, {{ customer|length }} from the customer{% endif %}.
+        <a href="{{ url_for('portal.tech_signin', next=request.path) }}">Sign in</a> to read {{ 'them' if new_comments|length != 1 else 'it' }}.</p>
+    {% endif %}
+  {% endif %}
+  {% for e in new_fields %}
+  <div class="zd-change">
+    <p class="zd-comment-head"><strong>Ticket fields changed in Zendesk</strong> <span class="subtle">{{ e.created_at|localtime }}</span></p>
+    <ul>
+      {% for ch in e.detail.changes %}
+      <li>{{ ch.title }}: <span class="was">{{ ch.old if ch.old is not none else '(blank)' }}</span> → <strong>{{ ch.new if ch.new is not none else '(blank)' }}</strong></li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+  {% if tech %}
+  <form method="post" action="{{ url_for('portal.mark_read', ticket_id=ticket.id) }}" class="zd-read-form">
+    {{ csrf_field() }}
+    <input type="hidden" name="comment_ids" value="{{ new_comments|map(attribute='id')|select|join(',') }}">
+    <input type="hidden" name="event_ids" value="{{ new_fields|map(attribute='id')|join(',') }}">
+    <button type="submit" class="primary-btn">Got it, mark as read</button>
+    <span class="subtle">It stays here for everyone until someone marks it read.</span>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 
 {% if db_error %}<div class="notice warn">{{ db_error }}</div>{% endif %}
 {% if closed %}
