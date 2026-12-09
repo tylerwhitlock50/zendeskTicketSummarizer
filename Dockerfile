@@ -5,8 +5,11 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
+# requirements.txt pins every package (gunicorn included), so a rebuild next
+# month installs exactly what was tested. To change a version, see the README:
+# "Updating the Python packages".
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt gunicorn
+RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy every top-level module so new ones (e.g. atf_log.py, manage.py) can't be forgotten.
 COPY *.py ./

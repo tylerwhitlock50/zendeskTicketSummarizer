@@ -1,0 +1,17 @@
+# requirements.in lists the packages this app uses directly.
+# requirements.txt is the full pinned set built from it, and is what the
+# Docker image installs. Change versions in requirements.in, then rebuild
+# requirements.txt: README, "Updating the Python packages".
+flask>=3.0
+requests>=2.31
+python-dotenv>=1.0
+openai>=1.40
+python-barcode>=0.15
+segno>=1.6
+psycopg[binary]>=3.2
+psycopg_pool>=3.2
+tzdata>=2024.1
+pillow>=10.0
+pillow-heif>=0.16
+# The web server that entrypoint.sh starts in the container.
+gunicorn
